@@ -1,0 +1,89 @@
+# Back end: test, then deploy the Bicep template and the Function code.
+# Runs on every push to main that changes backend/ or infra/ (and on demand).
+# Pull requests only run the tests, so broken code is caught before it merges.
+
+name: Back end
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "infra/**"
+      - ".github/workflows/backend.yml"
+  pull_request:
+    paths:
+      - "backend/**"
+      - "infra/**"
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # lets the job ask GitHub for an OIDC token to sign in to Azure
+  contents: read
+
+concurrency:
+  group: backend-deploy
+  cancel-in-progress: false
+
+env:
+  RESOURCE_GROUP: rg-tgresume-prod-eus2
+  FUNCTION_APP: func-tgresume-prod-eus2
+
+jobs:
+  test:
+    name: Test (pytest + Bicep build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install packages
+        run: pip install -r backend/tests/requirements.txt
+
+      - name: Run tests
+        working-directory: backend
+        run: python -m pytest tests -v
+
+      - name: Check the Bicep template compiles
+        run: az bicep build --file infra/main.bicep --stdout > /dev/null
+
+  deploy:
+    name: Deploy to Azure
+    needs: test                       # only runs if every test passed
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sign in to Azure (OIDC, no stored password)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy infrastructure (Bicep)
+        run: |
+          az deployment group create \
+            --resource-group "$RESOURCE_GROUP" \
+            --template-file infra/main.bicep \
+            --parameters env=prod \
+            --name "github-${{ github.run_number }}" \
+            --output none
+
+      - name: Deploy Function code
+        uses: Azure/functions-action@v1
+        with:
+          app-name: ${{ env.FUNCTION_APP }}
+          package: backend/api
+          sku: flexconsumption
+          remote-build: true
+
+      - name: Smoke test the live API
+        run: |
+          sleep 20
+          curl --fail --silent --show-error --retry 5 --retry-delay 10 \
+            "https://${FUNCTION_APP}.azurewebsites.net/api/visitors"
