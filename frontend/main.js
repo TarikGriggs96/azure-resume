@@ -1,6 +1,6 @@
 // Visitor counter for the resume site.
 // Set functionApi to your Azure Function URL once the backend is deployed.
-const functionApi = '';
+const functionApi = 'https://func-tgresume-prod-eus2.azurewebsites.net/api/visitors';
 
 const getVisitCount = () => {
     if (!functionApi) return;
